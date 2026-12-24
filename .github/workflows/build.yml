@@ -13,26 +13,38 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
       - name: Descompactar e compilar
         run: |
+          export ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME" || true
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           mkdir -p unpacked out
           for z in *.zip; do unzip -o "$z" -d unpacked; done
           find unpacked -maxdepth 4 -type f | head -n 200
           GRADLEW=$(find unpacked -name gradlew -type f | head -n 1)
-          if [ -z "$GRADLEW" ]; then echo "gradlew nao encontrado"; exit 1; fi
-          DIR=$(dirname "$GRADLEW")
-          chmod +x "$GRADLEW"
+          if [ -n "$GRADLEW" ]; then
+            DIR=$(dirname "$GRADLEW")
+            chmod +x "$GRADLEW"
+            CMD=./gradlew
+          else
+            SETTINGS=$(find unpacked \( -name 'settings.gradle' -o -name 'settings.gradle.kts' -o -name 'build.gradle' -o -name 'build.gradle.kts' \) -type f | head -n 1)
+            if [ -z "$SETTINGS" ]; then echo "projeto gradle nao encontrado"; exit 1; fi
+            DIR=$(dirname "$SETTINGS")
+            CMD=gradle
+          fi
           cd "$DIR"
-          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
-          ./gradlew assembleRelease --stacktrace || ./gradlew assembleDebug --stacktrace
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          $CMD assembleRelease --stacktrace || $CMD assembleDebug --stacktrace
           cd "$GITHUB_WORKSPACE"
           find unpacked -path '*/outputs/apk/*' -name '*.apk' -exec cp -v {} out/ \;
           ls -lh out
           for f in out/*unsigned*.apk; do
             [ -e "$f" ] || continue
             keytool -genkeypair -v -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            BT=$(ls -d ${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/* | sort -V | tail -n 1)
+            BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
             "$BT/zipalign" -f -p 4 "$f" aligned.apk
             "$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out "${f/-unsigned/-signed}" aligned.apk
             rm "$f" aligned.apk
